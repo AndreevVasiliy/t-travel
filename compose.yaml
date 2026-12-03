@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: ttravel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ttravel
+      POSTGRES_USER: ttravel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ttravel -d ttravel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    container_name: ttravel-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ttravel
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ttravel-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ttravel:${POSTGRES_PASSWORD}@postgres:5432/ttravel
+      RABBITMQ_URL: amqp://ttravel:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      TIME_SCALE: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  orchestrator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ttravel-orchestrator
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ttravel:${POSTGRES_PASSWORD}@postgres:5432/ttravel
+      RABBITMQ_URL: amqp://ttravel:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      TIME_SCALE: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: /api/v1
+        VITE_USE_MOCK: "false"
+    container_name: ttravel-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
